@@ -26,8 +26,17 @@ async function getAccessToken(): Promise<string> {
   }
 
   const clientId = process.env.MIREYE_CLIENT_ID;
-  const refreshToken = (await redis.get<string>("mireye:refresh_token"))
-    ?? process.env.MIREYE_REFRESH_TOKEN;
+  let refreshToken: string | null;
+  try {
+    refreshToken = await redis.get<string>("mireye:refresh_token");
+  } catch (error) {
+    const code = (error as { cause?: { code?: string } })?.cause?.code;
+    console.warn("Mireye token store unavailable", code ?? "read failed");
+    // Don't rotate a refresh token when we can't persist its replacement.
+    if (process.env.MIREYE_API_KEY) return process.env.MIREYE_API_KEY;
+    throw new Error("Mireye token store unavailable");
+  }
+  refreshToken ??= process.env.MIREYE_REFRESH_TOKEN ?? null;
 
   if (!clientId || !refreshToken) {
     throw new Error("Mireye token refresh failed: MIREYE_CLIENT_ID and MIREYE_REFRESH_TOKEN must be set");
@@ -49,8 +58,9 @@ async function getAccessToken(): Promise<string> {
   });
 
   if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(`Mireye token refresh failed with HTTP ${response.status}: ${detail}`);
+    console.warn("Mireye refresh failed", response.status);
+    if (process.env.MIREYE_API_KEY) return process.env.MIREYE_API_KEY;
+    throw new Error(`Mireye token refresh failed with HTTP ${response.status}`);
   }
 
   const data = await response.json() as {

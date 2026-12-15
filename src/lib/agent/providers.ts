@@ -13,6 +13,9 @@ export async function catalog() {
   if (!catalogPromise) catalogPromise = Promise.all([mcpResource("mireye://catalog/fields"), mcpResource("mireye://catalog/presets")]).then(([f, p]) => {
     const raw = unwrap(f); const list = Array.isArray(raw) ? raw : raw?.fields ?? Object.entries(raw ?? {}).map(([name, value]) => ({ name, ...(value as object) }));
     return { fields: list, presets: unwrap(p) };
+  }).catch((error) => {
+    catalogPromise = undefined;
+    throw error;
   });
   return catalogPromise;
 }
