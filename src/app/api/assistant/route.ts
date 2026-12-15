@@ -29,6 +29,8 @@ INSTRUCTIONS: Write plain prose only — no markdown headers, bullets, or bold. 
 }
 
 async function fetchQuestionFields(question: string, valuation: ScoreResponse): Promise<Record<string, unknown>> {
+  // The HTTP valuation already includes every public scoring field.
+  if (process.env.MIREYE_API_KEY) return {};
   const { fields } = await catalog();
   const catalogue = fields.map((field: any) => `${field.name ?? field.field}: ${field.description ?? ""}`).join("\n");
   const apiKey = process.env.GEMINI_API_KEY;
