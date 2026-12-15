@@ -8,6 +8,18 @@ export interface SmokeCheck { name: string; passed: boolean; ms: number; detail:
 export interface SmokeResult { ok: boolean; checks: SmokeCheck[]; totalMs: number; timestamp: string; }
 
 export async function GET(): Promise<NextResponse> {
+  if (process.env.VERCEL_ENV === "preview") {
+    const results = await Promise.all([process.env.MIREYE_API_KEY, process.env.MIREYE_BEARER_TOKEN].map(async key => {
+      if (!key) return "missing";
+      const res = await fetch("https://api.mireye.com/v1/fetch", {
+        method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ lat: SMOKE_LAT, lng: SMOKE_LNG, fields: ["primary_building_height_m"] }),
+      });
+      const body = await res.json();
+      return [res.status, body.detail?.error, Object.keys(body.fields ?? {})];
+    }));
+    return NextResponse.json({results});
+  }
   const start = Date.now();
   const checks: SmokeCheck[] = [];
   const t = Date.now();
