@@ -1,5 +1,6 @@
 "use client";
 
+import { limitations } from "@/lib/valuationDetails";
 import { useState } from "react";
 import AddressForm from "@/components/AddressForm";
 import ScoreCard from "@/components/ScoreCard";
@@ -92,7 +93,7 @@ export default function Home() {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => window.URL.revokeObjectURL(url), 1000);
     } catch (err) {
       setError("Failed to download report. Please try again.");
       console.error(err);
@@ -203,33 +204,24 @@ export default function Home() {
             />
 
             {/* Data Gap Banner */}
-            <DataGapBanner dataGaps={results.dataGaps} />
+            <DataGapBanner dataGaps={limitations(results.dataGaps, results.score.dataGaps)} />
 
             {/* Field Disclosure */}
             <FieldDisclosure score={results.score} />
-            <AgentReasoning reasoning={results.reasoning} evidence={{ fieldsFetched: 60, fieldsNull: results.score.dataGaps?.length ?? 0 }} />
+            <AgentReasoning reasoning={results.reasoning} count={Object.values(results.rawFields ?? {}).filter(v => v != null).length} />
             <ValuationAssistant valuation={results} />
 
-            {/* CTA Card */}
-            <div className="w-full max-w-2xl mx-auto bg-white border border-gray-200 p-6 text-center space-y-4" style={{borderRadius: '4px'}}>
-              <h3 className="text-sm font-semibold text-gray-900">
-                Full report — $49
-              </h3>
-              <p className="text-xs text-gray-900 font-mono">
-                Field-by-field breakdown, comprehensive data analysis, and negotiation strategy derived from your site&apos;s highest-impact data points.
-              </p>
-              <button
-                onClick={() => handleDownloadReport(results)}
-                disabled={isDownloading}
-                className="w-full bg-black hover:bg-gray-900 disabled:opacity-60 hover:shadow-md text-white text-sm font-medium py-2 transition cursor-pointer" style={{borderRadius: '4px'}}
-                title="Download your comprehensive PDF report"
-              >
-                {isDownloading ? "Generating PDF..." : "Download Report (PDF)"}
+            <section className="mx-auto w-full max-w-2xl space-y-3 rounded border border-gray-200 bg-white p-6 text-gray-900">
+              <h3 className="text-xs font-medium uppercase">Full report</h3>
+              <p className="text-sm">Save this valuation with the rent breakdown, negotiating points, site measurements and assumptions.</p>
+              <button type="button" onClick={() => handleDownloadReport(results)} disabled={isDownloading}
+                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded bg-black px-4 py-2.5 text-sm font-medium text-white hover:bg-gray-900 disabled:opacity-60">
+                <svg aria-hidden width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />
+                </svg>
+                {isDownloading ? "Generating PDF…" : "Download full report (PDF)"}
               </button>
-              <p className="text-xs text-gray-900 font-mono">
-                Payment integration coming soon — button provided for demonstration.
-              </p>
-            </div>
+            </section>
           </div>
         )}
       </main>

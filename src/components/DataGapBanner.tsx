@@ -1,19 +1,41 @@
 "use client";
 
-import { useState } from "react";
-import { AgentFieldGap } from "@/lib/types";
-import { displayText } from "@/lib/display";
+import type { AgentFieldGap } from "@/lib/types";
+import { fieldLabel } from "@/lib/valuationDetails";
 
 export default function DataGapBanner({ dataGaps }: { dataGaps: AgentFieldGap[] }) {
-  const [expanded, setExpanded] = useState(false);
-  if (dataGaps.length === 0) return null;
+  if (!dataGaps.length) return null;
+  const groups = new Map<string, AgentFieldGap[]>();
+  for (const gap of dataGaps) {
+    const note = gap.assumption || "No assumption was supplied.";
+    const fields = groups.get(note) ?? [];
+    fields.push(gap);
+    groups.set(note, fields);
+  }
   return (
-    <div className="w-full max-w-2xl mx-auto p-4 space-y-3" style={{ backgroundColor: "#FFFBF5", border: "1px solid #E5E5E5", borderRadius: "4px" }}>
-      <button className="w-full flex items-start justify-between text-left" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-        <span><span className="text-lg mr-3" style={{ color: "#FF6600" }}>⚠</span><span className="text-xs font-medium uppercase">Data Limitations</span><span className="block text-xs text-gray-900 mt-1 ml-7">{dataGaps.length} field{dataGaps.length !== 1 ? "s" : ""} unavailable — affected scores use documented assumptions.</span></span>
-        <span className="font-bold text-lg">{expanded ? "−" : "+"}</span>
-      </button>
-      {expanded && <div className="pl-7 border-t pt-3 space-y-2 text-xs text-gray-900">{dataGaps.map((gap, idx) => <p key={idx} className="font-mono">• {displayText(gap.field)} — Impact: {displayText(gap.impact)} — {displayText(gap.assumption)}</p>)}</div>}
-    </div>
+    <details className="group mx-auto w-full max-w-2xl rounded border border-gray-200 bg-[#fffbf5] text-gray-900">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-4 p-6">
+        <span>
+          <span className="block text-xs font-medium uppercase">Data limitations</span>
+          <span className="mt-2 block text-sm">{dataGaps.length} {dataGaps.length === 1 ? "field is" : "fields are"} unavailable. Review the assumptions used in the estimate.</span>
+        </span>
+        <span aria-hidden className="text-xl text-[#ff6600] group-open:rotate-45">+</span>
+      </summary>
+      <div className="mx-6 divide-y divide-gray-200 border-t border-gray-200 pb-2">
+        {[...groups].map(([note, fields]) => (
+          <div key={note} className="py-4 text-sm">
+            <ul className="space-y-1.5">
+              {fields.map(gap => (
+                <li key={gap.field} className="flex flex-wrap items-baseline justify-between gap-x-2">
+                  <span>{fieldLabel(gap.field)}</span>
+                  <span className="text-xs capitalize text-gray-600">{gap.impact} impact</span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs leading-5 text-gray-700">{note}</p>
+          </div>
+        ))}
+      </div>
+    </details>
   );
 }
