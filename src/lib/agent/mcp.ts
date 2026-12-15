@@ -14,7 +14,7 @@ type Session = {
   transport: StreamableHTTPClientTransport;
 };
 
-const redis = Redis.fromEnv();
+const redis = Redis.fromEnv({ retry: false });
 
 // --- Token cache ---
 let cachedAccessToken: string | undefined;
@@ -26,17 +26,9 @@ async function getAccessToken(): Promise<string> {
   }
 
   const clientId = process.env.MIREYE_CLIENT_ID;
-  let refreshToken: string | null;
-  try {
-    refreshToken = await redis.get<string>("mireye:refresh_token");
-  } catch (error) {
-    const code = (error as { cause?: { code?: string } })?.cause?.code;
-    console.warn("Mireye token store unavailable", code ?? "read failed");
-    // Don't rotate a refresh token when we can't persist its replacement.
-    if (process.env.MIREYE_API_KEY) return process.env.MIREYE_API_KEY;
+  const refreshToken = (await redis.get<string>("mireye:refresh_token").catch(() => {
     throw new Error("Mireye token store unavailable");
-  }
-  refreshToken ??= process.env.MIREYE_REFRESH_TOKEN ?? null;
+  })) ?? process.env.MIREYE_REFRESH_TOKEN;
 
   if (!clientId || !refreshToken) {
     throw new Error("Mireye token refresh failed: MIREYE_CLIENT_ID and MIREYE_REFRESH_TOKEN must be set");
@@ -58,8 +50,6 @@ async function getAccessToken(): Promise<string> {
   });
 
   if (!response.ok) {
-    console.warn("Mireye refresh failed", response.status);
-    if (process.env.MIREYE_API_KEY) return process.env.MIREYE_API_KEY;
     throw new Error(`Mireye token refresh failed with HTTP ${response.status}`);
   }
 
@@ -107,6 +97,7 @@ function isAuthenticationError(error: unknown) {
 }
 
 function shouldRetry(error: unknown) {
+  if (error instanceof Error && error.message === "Mireye token store unavailable") return false;
   if (error instanceof Error && error.message.startsWith("Mireye token refresh failed")) return false;
   const message = error instanceof Error ? error.message : String(error);
   return !/credits_exhausted|quota|rate.?limit|validation|invalid|unauthorized|authentication|\b401\b|\b403\b/i.test(message);
@@ -156,6 +147,7 @@ async function createSession(): Promise<Session> {
     return { client, transport };
   } catch (error) {
     console.error("Mireye MCP session initialization failed", error instanceof Error ? error.message : String(error));
+    if (error instanceof Error && error.message === "Mireye token store unavailable") throw error;
     if (error instanceof UnauthorizedError) {
       console.warn(`Mireye MCP UnauthorizedError: ${error.message}`);
     }

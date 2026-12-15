@@ -2,6 +2,7 @@ import { Annotation, StateGraph } from "@langchain/langgraph";
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { mcpTool } from "./mcp";
+import { fetchMireyeFields } from "@/lib/mireye";
 import {
   EvidenceRegistry,
   discover,
@@ -118,6 +119,9 @@ async function discoverNode() {
   return { capabilities };
 }
 async function plannerNode(state: State) {
+  if (!state.capabilities.some(c => c.id !== "cellular-infrastructure")) {
+    return { plannerOutput: [], hypotheses: [], plannerRationale: "Live catalog unavailable. Requesting the standard site fields directly." };
+  }
   const { fields: catalogFields } = await catalog();
   const catalogSummary = catalogFields.map((f: any) => `${f.name ?? f.field}: ${f.description ?? ""}`).join("\n");
   const model = new ChatGoogleGenerativeAI({ model: "gemini-3.1-flash-lite", temperature: 0.2, apiKey: process.env.GEMINI_API_KEY });
@@ -174,6 +178,31 @@ async function collectNode(state: State) {
     lng: resolvedLng as number,
     displayAddress: state.displayAddress,
   };
+  if (!state.plannerOutput.length) {
+    const [cells, fields] = await Promise.all([
+      openCellIdProvider.collectEvidence(location, []),
+      fetchMireyeFields(location.lat, location.lng).catch((error) => {
+        console.warn("Mireye direct fetch failed", String(error).match(/HTTP \d+/)?.[0] ?? "network error");
+        return null;
+      }),
+    ]);
+    const entries = Object.entries(fields ?? {}).filter(([, value]) => value != null);
+    const timestamp = new Date().toISOString();
+    const direct: Evidence[] = entries.map(([field, value]) => ({
+      id: `mireye:${field}`, provider: "mireye", category: "unknown",
+      summary: `${field}: ${value}`, confidence: .8, importance: "medium",
+      provenance: { source: "Mireye REST", retrievedAt: timestamp },
+      timestamp, rawData: value, derivedFacts: [field],
+    }));
+    if (!direct.length && !(cells[0]?.rawData as IntelligenceLayers["opencellid"])?.cells?.length) {
+      return { error: "No live site data is available for this location. Please try again later." };
+    }
+    return {
+      evidence: [...direct, ...cells],
+      executorOutput: direct.length ? ["mireye", "opencellid"] : ["opencellid"],
+      geocodeWarning: direct.length ? null : "Limited estimate based on nearby cell records. Mireye site data is unavailable. The score and site type use defaults and the rent range is unverified.",
+    };
+  }
   const assignments = new Map<
     ReturnType<typeof registry.providerList>[number],
     EvidenceRequest[]
@@ -212,14 +241,15 @@ async function collectNode(state: State) {
     }),
   );
   const evidence = batches.flat();
-  registry.addEvidence(...evidence);
   const executorOutput = [...assignments.keys()].map(
     (provider) => provider.metadata().id,
   );
   return { evidence, executorOutput };
 }
 async function assessEvidenceNode(state: State) {
-  const evidence = registry.all();
+  const site = new EvidenceRegistry();
+  site.addEvidence(...state.evidence);
+  const evidence = site.all();
   const confidence = evidence.length
     ? evidence.reduce((sum, item) => sum + item.confidence, 0) / evidence.length
     : 0;
@@ -229,11 +259,11 @@ async function assessEvidenceNode(state: State) {
   }
   const highImpact = ["nearest_antenna_structure_type", "nearest_antenna_structure_distance_m", "mobile_5g_coverage_class", "housing_units_density_per_km2", "within_floodplain_polygon", "intersects_protected_area", "parcel_zoning", "fiber_broadband_available", "primary_building_height_m", "landslide_susceptibility_index"];
   const gapFillResults: Array<{ field: string; question: string; answer: string; filled: boolean }> = [];
-  if (!process.env.SIGNALRENT_MOCK_MIREYE) {
+  if (state.plannerOutput.length && !process.env.SIGNALRENT_MOCK_MIREYE) {
     gapFillResults.push(...await Promise.all(highImpact.filter((f) => fetchedFields.get(f) == null).slice(0, 3).map(async (field) => {
       const question = `What is the ${field.replace(/_/g, " ")} at coordinates ${state.resolvedLat}, ${state.resolvedLng}? Return only the value, no explanation.`;
       try { const result = await mcpTool("mireye_ask", { lat: state.resolvedLat, lng: state.resolvedLng, question }); const answer = String((result as any)?.answer ?? (result as any)?.value ?? result ?? "").trim();
-        if (answer && answer !== "null" && answer !== "unknown") { registry.addEvidence({ id: `mireye-ask:${field}`, provider: "mireye", category: "unknown", summary: `${field} (gap-filled via ask): ${answer}`, confidence: .6, importance: "high", provenance: { source: "Mireye MCP ask (gap-fill)", retrievedAt: new Date().toISOString() }, timestamp: new Date().toISOString(), rawData: { value: answer }, derivedFacts: [field] }); return { field, question, answer, filled: true }; }
+        if (answer && answer !== "null" && answer !== "unknown") { site.addEvidence({ id: `mireye-ask:${field}`, provider: "mireye", category: "unknown", summary: `${field} (gap-filled via ask): ${answer}`, confidence: .6, importance: "high", provenance: { source: "Mireye MCP ask (gap-fill)", retrievedAt: new Date().toISOString() }, timestamp: new Date().toISOString(), rawData: { value: answer }, derivedFacts: [field] }); return { field, question, answer, filled: true }; }
         return { field, question, answer: answer || "no answer", filled: false };
       } catch { return { field, question, answer: "fetch failed", filled: false }; }
     })));
@@ -364,7 +394,8 @@ async function reasonNode(state: State) {
   });
   const hypothesisBlock = (state.hypotheses ?? []).length ? `\nHYPOTHESES:\n${state.hypotheses.map((h) => `${h.id}: "${h.claim}"\nFields: ${h.fieldsToTest.join(", ")}\nVerdict: ${h.verdict ?? "untested"}\nImplication: ${h.implication}`).join("\n\n")}` : "";
   const gapFillBlock = (state.gapFillResults ?? []).length ? `\nGAP-FILLS:\n${state.gapFillResults.map((g) => `${g.field}: ${g.filled ? `FILLED → ${g.answer}` : `NOT FILLED — ${g.answer}`}`).join("\n")}` : "";
-  const prompt = `Location: ${state.displayAddress} (${state.resolvedLat}, ${state.resolvedLng})
+  const prompt = `${state.geocodeWarning ? state.geocodeWarning + " Explicitly label this estimate preliminary in calibrationNote and leverageSummary. Do not treat cell records as physical towers or infer property characteristics." : ""}
+Location: ${state.displayAddress} (${state.resolvedLat}, ${state.resolvedLng})
 Carrier: ${state.carrier ?? "unknown"}
 Offered rate: ${state.offeredRate ?? "not provided"}
 Buyout: ${state.buyoutAmount ?? "not provided"}
@@ -524,7 +555,7 @@ export const graph = new StateGraph(SignalRentState)
   .addEdge("enrichLocation", "discoverCapabilities")
   .addEdge("discoverCapabilities", "planEvidence")
   .addEdge("planEvidence", "collectEvidence")
-  .addEdge("collectEvidence", "assessEvidence")
+  .addConditionalEdges("collectEvidence", (s) => s.error ? "__end__" : "assessEvidence")
   .addEdge("assessEvidence", "scoreFields")
   .addEdge("scoreFields", "reason")
   .addEdge("reason", "validate")
