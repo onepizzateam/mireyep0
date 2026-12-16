@@ -14,7 +14,31 @@ type Session = {
   transport: StreamableHTTPClientTransport;
 };
 
-const redis = Redis.fromEnv();
+// Vercel's Upstash Marketplace integration prefixes its variables with
+// STORAGE_, while older Vercel KV projects and Upstash's SDK use other names.
+// Accept all three so an OAuth token rotation can be persisted after restore.
+const redisUrl = process.env.STORAGE_KV_REST_API_URL
+  ?? process.env.KV_REST_API_URL
+  ?? process.env.UPSTASH_REDIS_REST_URL;
+const redisToken = process.env.STORAGE_KV_REST_API_TOKEN
+  ?? process.env.KV_REST_API_TOKEN
+  ?? process.env.UPSTASH_REDIS_REST_TOKEN;
+const redis = redisUrl && redisToken
+  ? new Redis({ url: redisUrl, token: redisToken })
+  : undefined;
+
+async function readRefreshToken() {
+  if (!redis) return process.env.MIREYE_REFRESH_TOKEN;
+  return (await redis.get<string>("mireye:refresh_token"))
+    ?? process.env.MIREYE_REFRESH_TOKEN;
+}
+
+async function saveRefreshToken(token: string) {
+  if (!redis) {
+    throw new Error("Mireye refresh-token rotation requires a writable Upstash Redis connection");
+  }
+  await redis.set("mireye:refresh_token", token);
+}
 
 // --- Token cache ---
 let cachedAccessToken: string | undefined;
@@ -26,8 +50,7 @@ async function getAccessToken(): Promise<string> {
   }
 
   const clientId = process.env.MIREYE_CLIENT_ID;
-  const refreshToken = (await redis.get<string>("mireye:refresh_token"))
-    ?? process.env.MIREYE_REFRESH_TOKEN;
+  const refreshToken = await readRefreshToken();
 
   if (!clientId || !refreshToken) {
     throw new Error("Mireye token refresh failed: MIREYE_CLIENT_ID and MIREYE_REFRESH_TOKEN must be set");
@@ -71,7 +94,7 @@ async function getAccessToken(): Promise<string> {
 
   // Persist rotated refresh token if provided
   if (data.refresh_token) {
-    await redis.set("mireye:refresh_token", data.refresh_token);
+    await saveRefreshToken(data.refresh_token);
   }
 
   cachedAccessToken = data.access_token;
@@ -120,7 +143,7 @@ async function createSession(): Promise<Session> {
       },
       saveTokens: async (tokens) => {
         if (tokens.refresh_token) {
-          await redis.set("mireye:refresh_token", tokens.refresh_token);
+          await saveRefreshToken(tokens.refresh_token);
           cachedAccessToken = undefined;
         }
       },
