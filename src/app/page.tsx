@@ -1,7 +1,7 @@
 "use client";
 
 import { limitations } from "@/lib/valuationDetails";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import AddressForm from "@/components/AddressForm";
 import ScoreCard from "@/components/ScoreCard";
 import BenchmarkBand from "@/components/BenchmarkBand";
@@ -17,21 +17,13 @@ import { parseScoreResponse } from "@/lib/response-schema";
 export default function Home() {
   const [results, setResults] = useState<ScoreResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [needsMireyeConnection, setNeedsMireyeConnection] = useState(false);
-  const [mireyeNotice, setMireyeNotice] = useState<"connect_error" | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const isAmbiguousAddress = error?.startsWith("Address is ambiguous:") ?? false;
 
-  useEffect(() => {
-    const outcome = new URLSearchParams(window.location.search).get("mireye");
-    if (outcome === "connect_error") setMireyeNotice(outcome);
-  }, []);
-
   const handleScoreRequest = async (request: ScoreRequest) => {
     setIsLoading(true);
     setError(null);
-    setNeedsMireyeConnection(false);
     setResults(null);
 
     try {
@@ -47,7 +39,6 @@ export default function Home() {
 
       if (!data.ok) {
         setError(data.error);
-        setNeedsMireyeConnection((data as unknown as { code?: string }).code === "MIREYE_AUTH_REQUIRED");
       } else {
         const parsed = parseScoreResponse(data);
         if (!parsed.success) {
@@ -128,12 +119,6 @@ export default function Home() {
       {/* Main Content */}
       <main className="max-w-4xl mx-auto px-4 py-12 sm:px-6 lg:px-8">
         {/* Form Section */}
-        {mireyeNotice && (
-          <div className="mb-8 w-full max-w-2xl mx-auto rounded border border-yellow-300 bg-yellow-50 p-4">
-            <p className="text-sm font-mono text-gray-900">Mireye connection did not finish. Please try connecting again.</p>
-            <a href="/api/mireye/oauth/start" className="mt-2 inline-block text-sm font-mono text-blue-700 underline">Connect Mireye</a>
-          </div>
-        )}
         <div className="mb-12">
           <p className="text-sm text-gray-900 font-mono text-center mb-6">Enter an address to run a site valuation.</p>
           <AddressForm onSubmit={handleScoreRequest} onSmokeTest={handleSmokeTest} isLoading={isLoading} />
@@ -144,7 +129,6 @@ export default function Home() {
           <div className="mb-8 w-full max-w-2xl mx-auto bg-white border border-red-300 rounded p-4">
             <p className="text-sm font-semibold text-red-900">{isAmbiguousAddress ? "Clarification needed" : "Valuation unavailable"}</p>
             <p className="text-sm font-mono text-red-900 mt-2">{error.replace(/^Address is ambiguous:\s*/i, "Did you mean: ")}</p>
-            {needsMireyeConnection && <a href="/api/mireye/oauth/start" className="mt-3 inline-block text-sm font-mono text-blue-700 underline">Connect Mireye</a>}
           </div>
         )}
 
