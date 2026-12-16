@@ -41,7 +41,7 @@ export default function Home() {
 
       if (!data.ok) {
         setError(data.error);
-        setNeedsMireyeConnection((data as ScoreErrorResponse & { code?: string }).code === "MIREYE_AUTH_REQUIRED");
+        setNeedsMireyeConnection((data as unknown as { code?: string }).code === "MIREYE_AUTH_REQUIRED");
       } else {
         const parsed = parseScoreResponse(data);
         if (!parsed.success) {
