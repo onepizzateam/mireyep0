@@ -28,11 +28,20 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const { graph } = await import("@/lib/agent/graph");
     const state = await graph.invoke({ address: obj.address.trim(), lat: typeof obj.lat === "number" ? obj.lat : undefined, lng: typeof obj.lng === "number" ? obj.lng : undefined, carrier: typeof obj.carrier === "string" ? obj.carrier : undefined, offeredRate: typeof obj.offeredRate === "number" ? obj.offeredRate : undefined, buyoutAmount: typeof obj.buyoutAmount === "number" ? obj.buyoutAmount : undefined, resolvedLat: 0, resolvedLng: 0, displayAddress: "", evidence: [], capabilities: [], plannerOutput: [], plannerRationale: "", hypotheses: [], executorOutput: [], evidenceQuality: null, gapFillResults: [], result: null, error: null, geocodeWarning: null });
     finishMcpUsage();
-    if (state.error) return NextResponse.json({ ok: false, error: state.error, code: "AGENT_ERROR" }, { status: 200 });
+    if (state.error) {
+      const authRequired = state.error.includes("MIREYE_AUTH_REQUIRED");
+      return NextResponse.json({ ok: false, error: authRequired ? "Connect Mireye once to authorize SignalRent, then retry this valuation." : state.error, code: authRequired ? "MIREYE_AUTH_REQUIRED" : "AGENT_ERROR" }, { status: authRequired ? 401 : 200 });
+    }
     const payload = { ...state.result, address: obj.address.trim(), displayAddress: state.displayAddress, lat: state.resolvedLat, lng: state.resolvedLng, carrier: typeof obj.carrier === "string" ? obj.carrier : undefined, geocodeWarning: state.geocodeWarning, processingMs: Date.now() - startTime, ok: true as const };
     const responseValidation = parseScoreResponse(payload);
     if (!responseValidation.success) return NextResponse.json({ ok: false, error: "Agent returned an invalid valuation response.", code: "AGENT_CONTRACT" }, { status: 500 });
     return NextResponse.json(payload, { status: 200 });
-  } catch (err) { const mcpUsage = finishMcpUsage(); console.error("[SignalRent agent error]", { error: err instanceof Error ? err.message : String(err), mcpUsage }); return NextResponse.json({ ok: false, error: "Agent failed unexpectedly.", code: "UNKNOWN" }, { status: 500 }); }
+  } catch (err) {
+    const mcpUsage = finishMcpUsage();
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("[SignalRent agent error]", { error: message, mcpUsage });
+    if (message.includes("MIREYE_AUTH_REQUIRED")) return NextResponse.json({ ok: false, error: "Connect Mireye once to authorize SignalRent, then retry this valuation.", code: "MIREYE_AUTH_REQUIRED" }, { status: 401 });
+    return NextResponse.json({ ok: false, error: "Agent failed unexpectedly.", code: "UNKNOWN" }, { status: 500 });
+  }
   finally { if (isMockRun) process.env.SIGNALRENT_MOCK_MIREYE = "false"; }
 }

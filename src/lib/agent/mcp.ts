@@ -1,13 +1,13 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+import { auth, type OAuthClientProvider, type OAuthTokens } from "@modelcontextprotocol/sdk/client/auth.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Redis } from "@upstash/redis";
 
 const MIREYE_MCP = "https://api.mireye.com/mcp";
-const MIREYE_TOKEN_ENDPOINT = "https://api.mireye.com/token";
 const REQUEST_TIMEOUT = 120_000;
-const TOKEN_EXPIRY_BUFFER_MS = 5 * 60 * 1000;
+const OAUTH_REDIRECT_URI = process.env.MIREYE_OAUTH_REDIRECT_URI ?? "https://signalrent.vercel.app/api/mireye/oauth/callback";
+const OAUTH_KEYS = { client: "mireye:oauth:client", tokens: "mireye:oauth:tokens", verifier: "mireye:oauth:verifier", state: "mireye:oauth:state", discovery: "mireye:oauth:discovery" };
 
 type Session = {
   client: Client;
@@ -27,81 +27,69 @@ const redis = redisUrl && redisToken
   ? new Redis({ url: redisUrl, token: redisToken })
   : undefined;
 
-async function readRefreshToken() {
-  if (!redis) return process.env.MIREYE_REFRESH_TOKEN;
-  return (await redis.get<string>("mireye:refresh_token"))
-    ?? process.env.MIREYE_REFRESH_TOKEN;
+function requireRedis() {
+  if (!redis) throw new Error("Mireye OAuth requires writable Upstash Redis storage");
+  return redis;
 }
 
-async function saveRefreshToken(token: string) {
-  if (!redis) {
-    throw new Error("Mireye refresh-token rotation requires a writable Upstash Redis connection");
-  }
-  await redis.set("mireye:refresh_token", token);
-}
-
-// --- Token cache ---
-let cachedAccessToken: string | undefined;
-let tokenExpiresAt = 0;
-
-async function getAccessToken(): Promise<string> {
-  if (cachedAccessToken && Date.now() < tokenExpiresAt - TOKEN_EXPIRY_BUFFER_MS) {
-    return cachedAccessToken;
-  }
-
-  const clientId = process.env.MIREYE_CLIENT_ID;
-  const refreshToken = await readRefreshToken();
-
-  if (!clientId || !refreshToken) {
-    throw new Error("Mireye token refresh failed: MIREYE_CLIENT_ID and MIREYE_REFRESH_TOKEN must be set");
-  }
-
-  const body = new URLSearchParams({
-    grant_type: "refresh_token",
-    client_id: clientId,
-    refresh_token: refreshToken,
-  });
-
-  const response = await fetch(MIREYE_TOKEN_ENDPOINT, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      "Accept": "application/json",
+function createOAuthProvider(onAuthorizationUrl?: (url: URL) => void): OAuthClientProvider {
+  const store = requireRedis();
+  return {
+    redirectUrl: OAUTH_REDIRECT_URI,
+    clientMetadata: {
+      redirect_uris: [OAUTH_REDIRECT_URI],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      scope: "mcp:tools",
+      client_name: "SignalRent",
     },
-    body: body.toString(),
-  });
-
-  if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(`Mireye token refresh failed with HTTP ${response.status}: ${detail}`);
-  }
-
-  const data = await response.json() as {
-    access_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-    error?: string;
-    error_description?: string;
+    clientInformation: async () => await store.get(OAUTH_KEYS.client) ?? undefined,
+    saveClientInformation: async (information) => { await store.set(OAUTH_KEYS.client, information); },
+    tokens: async () => await store.get<OAuthTokens>(OAUTH_KEYS.tokens) ?? undefined,
+    saveTokens: async (tokens) => {
+      const stored = { ...tokens, expires_at: tokens.expires_in ? Date.now() + tokens.expires_in * 1000 : undefined };
+      await store.set(OAUTH_KEYS.tokens, stored);
+    },
+    state: async () => {
+      const state = crypto.randomUUID();
+      await store.set(OAUTH_KEYS.state, state, { ex: 600 });
+      return state;
+    },
+    saveCodeVerifier: async (verifier) => { await store.set(OAUTH_KEYS.verifier, verifier, { ex: 600 }); },
+    codeVerifier: async () => await store.get<string>(OAUTH_KEYS.verifier) ?? "",
+    redirectToAuthorization: async (url) => { onAuthorizationUrl?.(url); },
+    saveDiscoveryState: async (state) => { await store.set(OAUTH_KEYS.discovery, state); },
+    discoveryState: async () => await store.get(OAUTH_KEYS.discovery) ?? undefined,
+    invalidateCredentials: async (scope) => {
+      if (scope === "all" || scope === "client") await store.del(OAUTH_KEYS.client);
+      if (scope === "all" || scope === "tokens") await store.del(OAUTH_KEYS.tokens);
+      if (scope === "all" || scope === "verifier") await store.del(OAUTH_KEYS.verifier);
+      if (scope === "all" || scope === "discovery") await store.del(OAUTH_KEYS.discovery);
+    },
   };
+}
 
-  if (data.error) {
-    throw new Error(`Mireye token refresh error: ${data.error}: ${data.error_description ?? ""}`);
+export async function startMireyeOAuth(): Promise<URL> {
+  let authorizationUrl: URL | undefined;
+  const result = await auth(createOAuthProvider((url) => { authorizationUrl = url; }), { serverUrl: MIREYE_MCP });
+  if (result !== "REDIRECT" || !authorizationUrl) throw new Error("Mireye did not start an authorization redirect");
+  return authorizationUrl;
+}
+
+export async function completeMireyeOAuth(code: string, returnedState: string): Promise<void> {
+  const store = requireRedis();
+  const [expectedState, verifier] = await Promise.all([
+    store.get<string>(OAUTH_KEYS.state), store.get<string>(OAUTH_KEYS.verifier),
+  ]);
+  if (!expectedState || !returnedState || expectedState !== returnedState || !verifier) {
+    throw new Error("Mireye OAuth state or PKCE verifier is missing or invalid");
   }
-
-  if (!data.access_token) {
-    throw new Error("Mireye token refresh response missing access_token");
-  }
-
-  // Persist rotated refresh token if provided
-  if (data.refresh_token) {
-    await saveRefreshToken(data.refresh_token);
-  }
-
-  cachedAccessToken = data.access_token;
-  const expiresIn = data.expires_in ?? 3300;
-  tokenExpiresAt = Date.now() + expiresIn * 1000;
-
-  return cachedAccessToken;
+  // Consume state before exchanging the one-time authorization code.
+  await store.del(OAUTH_KEYS.state);
+  const transport = new StreamableHTTPClientTransport(new URL(MIREYE_MCP), { authProvider: createOAuthProvider() });
+  await transport.finishAuth(code);
+  await store.del(OAUTH_KEYS.verifier);
 }
 
 let sessionPromise: Promise<Session> | undefined;
@@ -119,6 +107,12 @@ function isAuthenticationError(error: unknown) {
   return /401|unauthorized|authentication/i.test(message);
 }
 
+function isMireyeAuthRequired(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.message.includes("MIREYE_AUTH_REQUIRED")) return true;
+  return error.cause ? isMireyeAuthRequired(error.cause) : false;
+}
+
 function shouldRetry(error: unknown) {
   if (error instanceof Error && error.message.startsWith("Mireye token refresh failed")) return false;
   const message = error instanceof Error ? error.message : String(error);
@@ -128,28 +122,12 @@ function shouldRetry(error: unknown) {
 async function createSession(): Promise<Session> {
   try {
     const authProvider: OAuthClientProvider = {
-      redirectUrl: undefined,
-      clientMetadata: {
-        redirect_uris: [],
-        token_endpoint_auth_method: "none",
-        grant_types: ["client_credentials"],
-      },
-      clientInformation: async () => ({ client_id: process.env.MIREYE_CLIENT_ID ?? "signalrent" }),
+      ...createOAuthProvider(),
       tokens: async () => {
-        return {
-          access_token: await getAccessToken(),
-          token_type: "Bearer",
-        };
+        const tokens = await requireRedis().get<OAuthTokens>(OAUTH_KEYS.tokens);
+        if (tokens?.access_token) return tokens;
+        throw new Error("MIREYE_AUTH_REQUIRED: Connect Mireye to authorize SignalRent.");
       },
-      saveTokens: async (tokens) => {
-        if (tokens.refresh_token) {
-          await saveRefreshToken(tokens.refresh_token);
-          cachedAccessToken = undefined;
-        }
-      },
-      redirectToAuthorization: async (_authorizationUrl) => {},
-      saveCodeVerifier: async () => undefined,
-      codeVerifier: async () => "",
     };
     const transport = new StreamableHTTPClientTransport(new URL(MIREYE_MCP), {
       authProvider,
@@ -169,8 +147,10 @@ async function createSession(): Promise<Session> {
     return { client, transport };
   } catch (error) {
     console.error("Mireye MCP session initialization failed", error instanceof Error ? error.message : String(error));
+    if (isMireyeAuthRequired(error)) throw new Error("MIREYE_AUTH_REQUIRED: Connect Mireye to authorize SignalRent.", { cause: error });
     if (error instanceof UnauthorizedError) {
       console.warn(`Mireye MCP UnauthorizedError: ${error.message}`);
+      throw new Error("MIREYE_AUTH_REQUIRED: Connect Mireye to authorize SignalRent.", { cause: error });
     }
     if (isAuthenticationError(error)) {
       throw new Error("Mireye MCP authentication failed", { cause: error });

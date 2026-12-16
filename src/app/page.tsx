@@ -17,6 +17,7 @@ import { parseScoreResponse } from "@/lib/response-schema";
 export default function Home() {
   const [results, setResults] = useState<ScoreResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [needsMireyeConnection, setNeedsMireyeConnection] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const isAmbiguousAddress = error?.startsWith("Address is ambiguous:") ?? false;
@@ -24,6 +25,7 @@ export default function Home() {
   const handleScoreRequest = async (request: ScoreRequest) => {
     setIsLoading(true);
     setError(null);
+    setNeedsMireyeConnection(false);
     setResults(null);
 
     try {
@@ -39,6 +41,7 @@ export default function Home() {
 
       if (!data.ok) {
         setError(data.error);
+        setNeedsMireyeConnection((data as ScoreErrorResponse & { code?: string }).code === "MIREYE_AUTH_REQUIRED");
       } else {
         const parsed = parseScoreResponse(data);
         if (!parsed.success) {
@@ -129,6 +132,7 @@ export default function Home() {
           <div className="mb-8 w-full max-w-2xl mx-auto bg-white border border-red-300 rounded p-4">
             <p className="text-sm font-semibold text-red-900">{isAmbiguousAddress ? "Clarification needed" : "Valuation unavailable"}</p>
             <p className="text-sm font-mono text-red-900 mt-2">{error.replace(/^Address is ambiguous:\s*/i, "Did you mean: ")}</p>
+            {needsMireyeConnection && <a href="/api/mireye/oauth/start" className="mt-3 inline-block text-sm font-mono text-blue-700 underline">Connect Mireye</a>}
           </div>
         )}
 

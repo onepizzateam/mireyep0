@@ -194,6 +194,7 @@ async function collectNode(state: State) {
       try {
         return await provider.collectEvidence(location, requests);
       } catch (error) {
+        if (String(error).includes("MIREYE_AUTH_REQUIRED")) throw error;
         return [
           {
             id: `${provider.metadata().id}:error`,
