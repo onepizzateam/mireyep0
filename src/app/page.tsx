@@ -1,7 +1,7 @@
 "use client";
 
 import { limitations } from "@/lib/valuationDetails";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import AddressForm from "@/components/AddressForm";
 import ScoreCard from "@/components/ScoreCard";
 import BenchmarkBand from "@/components/BenchmarkBand";
@@ -18,9 +18,15 @@ export default function Home() {
   const [results, setResults] = useState<ScoreResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [needsMireyeConnection, setNeedsMireyeConnection] = useState(false);
+  const [mireyeNotice, setMireyeNotice] = useState<"connected" | "connect_error" | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const isAmbiguousAddress = error?.startsWith("Address is ambiguous:") ?? false;
+
+  useEffect(() => {
+    const outcome = new URLSearchParams(window.location.search).get("mireye");
+    if (outcome === "connected" || outcome === "connect_error") setMireyeNotice(outcome);
+  }, []);
 
   const handleScoreRequest = async (request: ScoreRequest) => {
     setIsLoading(true);
@@ -122,6 +128,12 @@ export default function Home() {
       {/* Main Content */}
       <main className="max-w-4xl mx-auto px-4 py-12 sm:px-6 lg:px-8">
         {/* Form Section */}
+        {mireyeNotice && (
+          <div className={`mb-8 w-full max-w-2xl mx-auto rounded border p-4 ${mireyeNotice === "connected" ? "border-green-300 bg-green-50" : "border-yellow-300 bg-yellow-50"}`}>
+            <p className="text-sm font-mono text-gray-900">{mireyeNotice === "connected" ? "Mireye connected. You can run your valuation." : "Mireye connection did not finish. Please try connecting again."}</p>
+            {mireyeNotice === "connect_error" && <a href="/api/mireye/oauth/start" className="mt-2 inline-block text-sm font-mono text-blue-700 underline">Connect Mireye</a>}
+          </div>
+        )}
         <div className="mb-12">
           <p className="text-sm text-gray-900 font-mono text-center mb-6">Enter an address to run a site valuation.</p>
           <AddressForm onSubmit={handleScoreRequest} onSmokeTest={handleSmokeTest} isLoading={isLoading} />

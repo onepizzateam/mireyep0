@@ -54,10 +54,10 @@ function createOAuthProvider(onAuthorizationUrl?: (url: URL) => void): OAuthClie
     },
     state: async () => {
       const state = crypto.randomUUID();
-      await store.set(OAUTH_KEYS.state, state, { ex: 600 });
+      await store.set(OAUTH_KEYS.state, state, { ex: 1800 });
       return state;
     },
-    saveCodeVerifier: async (verifier) => { await store.set(OAUTH_KEYS.verifier, verifier, { ex: 600 }); },
+    saveCodeVerifier: async (verifier) => { await store.set(OAUTH_KEYS.verifier, verifier, { ex: 1800 }); },
     codeVerifier: async () => await store.get<string>(OAUTH_KEYS.verifier) ?? "",
     redirectToAuthorization: async (url) => { onAuthorizationUrl?.(url); },
     saveDiscoveryState: async (state) => { await store.set(OAUTH_KEYS.discovery, state); },
@@ -84,7 +84,7 @@ export async function completeMireyeOAuth(code: string, returnedState: string): 
     store.get<string>(OAUTH_KEYS.state), store.get<string>(OAUTH_KEYS.verifier),
   ]);
   if (!expectedState || !returnedState || expectedState !== returnedState || !verifier) {
-    throw new Error("Mireye OAuth state or PKCE verifier is missing or invalid");
+    throw new Error(`Mireye OAuth state or PKCE verifier is missing or invalid (state=${Boolean(expectedState)}, returned=${Boolean(returnedState)}, match=${expectedState === returnedState}, verifier=${Boolean(verifier)})`);
   }
   // Consume state before exchanging the one-time authorization code.
   await store.del(OAUTH_KEYS.state);
