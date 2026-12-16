@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="SignalRent">
+  <rect width="64" height="64" rx="13" fill="#101114"/>
+  <path fill="#fff" d="M29 29h6l9 25h-7l-1.45-4.5h-7.1L27 54h-7l9-25Zm3 8-2.2 7h4.4L32 37Z"/>
+  <g stroke="#ff6600" stroke-width="5" stroke-linecap="round" fill="none">
+    <path d="M16 10a20 20 0 0 0 0 26M48 10a20 20 0 0 1 0 26"/>
+    <path d="M23 16a10.5 10.5 0 0 0 0 14M41 16a10.5 10.5 0 0 1 0 14"/>
+  </g>
+  <circle cx="32" cy="23" r="5.5" fill="#ff6600"/>
+</svg>
