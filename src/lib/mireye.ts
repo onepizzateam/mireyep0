@@ -1,50 +1,157 @@
-import { MireyeFields, MireyeFieldValue, MireyeTimeoutError, MireyeError } from "./types";
-import { MIREYE_FIELDS } from "@/constants/fields";
+/**
+ * Mireye API Client
+ * Per AGENTS.md Section 4
+ * Base URL: https://api.mireye.com/v1
+ * Authentication: Bearer token from MIREYE_API_KEY
+ */
 
-// /v1/fetch rejects licensed parcel fields. Preset members don't count
-// toward its 50 explicit fields, so all 59 public inputs fit in one lookup.
-export const publicFields = MIREYE_FIELDS.filter(field => field !== "parcel_zoning");
-const hazardFields = new Set([
-  "seismic_pga_2pct_50yr_g", "seismic_design_category", "design_wind_speed_mph",
-  "wildfire_annual_frequency", "tornado_annual_frequency", "lightning_annual_flash_days",
-  "landslide_susceptibility_index", "soil_shrink_swell_class", "within_floodplain_polygon",
-  "slope_degrees",
-]);
-const explicitFields = publicFields.filter(field => !hazardFields.has(field));
+import { MireyeFields, MireyeResponse, MireyeFieldValue, MireyeTimeoutError, MireyeError } from "./types";
+import {
+  MIREYE_FIELDS_BATCH_1,
+  MIREYE_FIELDS_BATCH_2,
+} from "@/constants/fields";
 
-async function fetchSite(lat: number, lng: number): Promise<MireyeFields> {
-  const apiKey = process.env.MIREYE_API_KEY;
-  if (!apiKey) throw new MireyeError("Missing API key");
-  const response = await fetch("https://api.mireye.com/v1/fetch", {
-    method: "POST",
-    headers: { "X-API-Key": apiKey, "Content-Type": "application/json" },
-    body: JSON.stringify({ lat, lng, preset: "natural_hazard", fields: explicitFields }),
-    redirect: "error",
-    signal: AbortSignal.timeout(45000),
-  });
-  if (!response.ok) throw new MireyeError(`HTTP ${response.status}`);
-  const { fields } = await response.json() as { fields?: Record<string, MireyeFieldValue> };
-  if (!publicFields.some(field => fields?.[field]?.value != null)) {
-    throw new MireyeError("No site fields returned");
+const MIREYE_BASE_URL = "https://api.mireye.com/v1";
+const MIREYE_TIMEOUT_MS = 45000; // 45 seconds (observed batch 2 can take 20-28s on slow responses)
+
+/**
+ * Fetch a single batch of Mireye fields
+ * Internal function used by fetchMireyeFields to parallelize requests
+ * @param lat - Latitude
+ * @param lng - Longitude
+ * @param fields - Array of field names to request
+ * @param apiKey - Mireye API key
+ * @returns Partial MireyeFields object with requested fields only
+ * @throws MireyeTimeoutError if request times out
+ * @throws MireyeError for other API errors
+ */
+async function fetchBatch(
+  lat: number,
+  lng: number,
+  fields: readonly string[],
+  apiKey: string
+): Promise<Partial<MireyeFields>> {
+  const url = `${MIREYE_BASE_URL}/fetch`;
+  const body = {
+    lat,
+    lng,
+    fields: Array.from(fields),
+  };
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), MIREYE_TIMEOUT_MS);
+
+  try {
+    const startTime = Date.now();
+
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+
+    const elapsedMs = Date.now() - startTime;
+
+    if (!response.ok) {
+      throw new MireyeError(
+        `HTTP ${response.status}: ${await response.text()}`
+      );
+    }
+
+    const rawResponse: MireyeResponse = await response.json();
+
+    // Fields are nested under rawResponse.fields, not at the top level
+    interface MireyeResponseWithFields extends Record<string, unknown> {
+      fields?: Record<string, MireyeFieldValue>;
+    }
+    const responseFields = (rawResponse as MireyeResponseWithFields).fields ?? {};
+
+    // Unwrap the value envelope from each field in this batch
+    const unwrappedFields: Partial<MireyeFields> = {};
+    let nullCount = 0;
+    let valueCount = 0;
+
+    for (const fieldName of fields) {
+      if (fieldName in responseFields) {
+        const fieldData = responseFields[fieldName as keyof typeof responseFields] as MireyeFieldValue;
+        const value = fieldData?.value ?? null;
+        (unwrappedFields[fieldName as keyof MireyeFields] as typeof value) = value;
+        if (value === null) nullCount++;
+        else valueCount++;
+      } else {
+        unwrappedFields[fieldName as keyof MireyeFields] = null as unknown as never;
+        nullCount++;
+      }
+    }
+
+    return unwrappedFields;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new MireyeTimeoutError();
+    }
+    if (error instanceof MireyeError) {
+      throw error;
+    }
+    throw new MireyeError(String(error));
+  } finally {
+    clearTimeout(timeoutId);
   }
-  return Object.fromEntries(MIREYE_FIELDS.map(field => [
-    field, field === "parcel_zoning" ? null : fields?.[field]?.value ?? null,
-  ])) as unknown as MireyeFields;
 }
 
-// Share concurrent lookups and reuse successful site data on warm instances.
-const cache = new Map<string, { expires: number; result: Promise<MireyeFields> }>();
-const ttl = Number(process.env.SIGNALRENT_EVIDENCE_CACHE_TTL_MS ?? 86_400_000);
-export function fetchMireyeFields(lat: number, lng: number): Promise<MireyeFields> {
-  const key = `${lat.toFixed(5)}:${lng.toFixed(5)}`;
-  const cached = cache.get(key);
-  if (cached && cached.expires > Date.now()) return cached.result;
-  const result = fetchSite(lat, lng).catch(error => {
-    if (cache.get(key)?.result === result) cache.delete(key);
-    if (error instanceof Error && error.name === "TimeoutError") throw new MireyeTimeoutError();
-    throw error;
-  });
-  if (cache.size >= 256) cache.delete(cache.keys().next().value!);
-  cache.set(key, { expires: Date.now() + ttl, result });
-  return result;
+/**
+ * Fetch all Mireye fields for a given coordinate (60 fields across 2 parallel batch requests)
+ * Fires both batches simultaneously using Promise.all to minimize wall time.
+ * Each batch gets its own timeout — total wall time is the slowest batch, not the sum.
+ * @param lat - Latitude
+ * @param lng - Longitude
+ * @returns MireyeFields object with all 60 fields unwrapped from their value envelope
+ * @throws MireyeTimeoutError if either batch times out
+ * @throws MireyeError for other API errors
+ */
+export async function fetchMireyeFields(
+  lat: number,
+  lng: number
+): Promise<MireyeFields> {
+  const apiKey = process.env.MIREYE_API_KEY;
+  if (!apiKey) {
+    throw new MireyeError("MIREYE_API_KEY environment variable not set");
+  }
+
+  // Fire both batches in parallel using the same API key
+  const [batch1Results, batch2Results] = await Promise.all([
+    fetchBatch(lat, lng, MIREYE_FIELDS_BATCH_1, apiKey),
+    fetchBatch(lat, lng, MIREYE_FIELDS_BATCH_2, apiKey),
+  ]);
+
+  // Merge both partial results into a single complete MireyeFields object
+  const mergedFields = Object.assign({}, batch1Results, batch2Results);
+
+  return mergedFields as MireyeFields;
+}
+
+/**
+ * Health check for Mireye API
+ * Simple GET to /v1/health to verify connectivity
+ */
+export async function checkMireyeHealth(): Promise<boolean> {
+  const apiKey = process.env.MIREYE_API_KEY;
+  if (!apiKey) {
+    return false;
+  }
+
+  try {
+    const response = await fetch(`${MIREYE_BASE_URL}/health`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
 }

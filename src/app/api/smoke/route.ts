@@ -11,11 +11,8 @@ export async function GET(): Promise<NextResponse> {
   const start = Date.now();
   const checks: SmokeCheck[] = [];
   const t = Date.now();
-  if (process.env.MIREYE_API_KEY) {
-    checks.push({ name: "Mireye HTTP configuration", passed: true, ms: 0, detail: "Configured. Live lookup skipped to preserve quota." });
-  } else {
-    const finish = beginMcpUsage();
-    try {
+  const finish = beginMcpUsage();
+  try {
     const result = await mcpTool("mireye_lookup", { input: SMOKE_ADDRESS }) as any;
     finish();
     const unwrapped = result?.structuredContent ?? result?.data ?? result?.content ?? result;
@@ -24,7 +21,6 @@ export async function GET(): Promise<NextResponse> {
     const hasCoords = typeof resolved?.lat === "number" && typeof resolved?.lng === "number";
     checks.push({ name: "Mireye MCP — session + lookup", passed: disposition !== "no_match" && hasCoords, ms: Date.now() - t, detail: hasCoords ? `Resolved to (${resolved.lat}, ${resolved.lng}) — disposition: ${disposition}` : `Disposition: ${disposition} — no coords returned` });
   } catch (e) { finish(); checks.push({ name: "Mireye MCP — session + lookup", passed: false, ms: Date.now() - t, detail: "MCP session or lookup failed", error: e instanceof Error ? e.message : String(e) }); }
-  }
   const cellStart = Date.now();
   const key = process.env.OPENCELLID_API_KEY;
   if (!key) checks.push({ name: "OpenCellID — Willis Tower Chicago", passed: false, ms: 0, detail: "OPENCELLID_API_KEY not configured", error: "env var missing" });

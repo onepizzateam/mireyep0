@@ -2,7 +2,6 @@ import { Annotation, StateGraph } from "@langchain/langgraph";
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { mcpTool } from "./mcp";
-import { fetchMireyeFields, publicFields } from "@/lib/mireye";
 import {
   EvidenceRegistry,
   discover,
@@ -115,14 +114,11 @@ async function enrichLocationNode(state: State) {
   return { evidence: [evidence] };
 }
 async function discoverNode() {
-  if (process.env.MIREYE_API_KEY && !useMock) return { capabilities: publicFields.map(id => ({ id })) };
   const capabilities = await discover(registry);
   return { capabilities };
 }
 async function plannerNode(state: State) {
-  const catalogFields = process.env.MIREYE_API_KEY || useMock
-    ? publicFields.map(name => ({ name }))
-    : (await catalog()).fields;
+  const { fields: catalogFields } = await catalog();
   const catalogSummary = catalogFields.map((f: any) => `${f.name ?? f.field}: ${f.description ?? ""}`).join("\n");
   const model = new ChatGoogleGenerativeAI({ model: "gemini-3.1-flash-lite", temperature: 0.2, apiKey: process.env.GEMINI_API_KEY });
   const systemPrompt = `You are the planning agent for SignalRent, a cell tower lease valuation tool.
@@ -146,7 +142,7 @@ Return ONLY valid JSON, with exactly: selectedFields (field names), rationale (o
   const finalFields = Array.from(new Set([
     ...MIREYE_FIELDS,
     ...criticalFields,
-    ...(Array.isArray(plannerResult.selectedFields) ? plannerResult.selectedFields : []),
+    ...(plannerResult.selectedFields ?? []),
   ])).filter((f) => MIREYE_FIELD_SET.has(f as any));
   const plannerOutput: EvidenceRequest[] = finalFields.map((field) => ({
     concept: field,
@@ -157,7 +153,7 @@ Return ONLY valid JSON, with exactly: selectedFields (field names), rationale (o
     importance: criticalFields.includes(field) ? "high" : "medium",
     reason: plannerResult.rationale,
   }));
-  return { plannerOutput, plannerRationale: plannerResult.rationale, hypotheses: Array.isArray(plannerResult.hypotheses) ? plannerResult.hypotheses : [] };
+  return { plannerOutput, plannerRationale: plannerResult.rationale, hypotheses: plannerResult.hypotheses ?? [] };
 }
 async function collectNode(state: State) {
   const resolvedLat = Number.isFinite(state.resolvedLat)
@@ -178,27 +174,6 @@ async function collectNode(state: State) {
     lng: resolvedLng as number,
     displayAddress: state.displayAddress,
   };
-  if (process.env.MIREYE_API_KEY && !useMock) {
-    const [cells, fields] = await Promise.all([
-      openCellIdProvider.collectEvidence(location, []),
-      fetchMireyeFields(location.lat, location.lng).catch((error) => {
-        console.warn("Mireye direct fetch failed", String(error).match(/HTTP \d+/)?.[0] ?? "network error");
-        return null;
-      }),
-    ]);
-    const entries = Object.entries(fields ?? {}).filter(([, value]) => value != null);
-    const timestamp = new Date().toISOString();
-    const direct: Evidence[] = entries.map(([field, value]) => ({
-      id: `mireye:${field}`, provider: "mireye", category: "unknown",
-      summary: `${field}: ${value}`, confidence: .8, importance: "medium",
-      provenance: { source: "Mireye REST", retrievedAt: timestamp },
-      timestamp, rawData: value, derivedFacts: [field],
-    }));
-    if (!direct.length) {
-      return { error: "Mireye could not return live site data. Please try again later." };
-    }
-    return { evidence: [...direct, ...cells], executorOutput: ["mireye", "opencellid"] };
-  }
   const assignments = new Map<
     ReturnType<typeof registry.providerList>[number],
     EvidenceRequest[]
@@ -237,15 +212,14 @@ async function collectNode(state: State) {
     }),
   );
   const evidence = batches.flat();
+  registry.addEvidence(...evidence);
   const executorOutput = [...assignments.keys()].map(
     (provider) => provider.metadata().id,
   );
   return { evidence, executorOutput };
 }
 async function assessEvidenceNode(state: State) {
-  const site = new EvidenceRegistry();
-  site.addEvidence(...state.evidence);
-  const evidence = site.all();
+  const evidence = registry.all();
   const confidence = evidence.length
     ? evidence.reduce((sum, item) => sum + item.confidence, 0) / evidence.length
     : 0;
@@ -255,16 +229,16 @@ async function assessEvidenceNode(state: State) {
   }
   const highImpact = ["nearest_antenna_structure_type", "nearest_antenna_structure_distance_m", "mobile_5g_coverage_class", "housing_units_density_per_km2", "within_floodplain_polygon", "intersects_protected_area", "parcel_zoning", "fiber_broadband_available", "primary_building_height_m", "landslide_susceptibility_index"];
   const gapFillResults: Array<{ field: string; question: string; answer: string; filled: boolean }> = [];
-  if (!process.env.MIREYE_API_KEY && !useMock) {
+  if (!process.env.SIGNALRENT_MOCK_MIREYE) {
     gapFillResults.push(...await Promise.all(highImpact.filter((f) => fetchedFields.get(f) == null).slice(0, 3).map(async (field) => {
       const question = `What is the ${field.replace(/_/g, " ")} at coordinates ${state.resolvedLat}, ${state.resolvedLng}? Return only the value, no explanation.`;
       try { const result = await mcpTool("mireye_ask", { lat: state.resolvedLat, lng: state.resolvedLng, question }); const answer = String((result as any)?.answer ?? (result as any)?.value ?? result ?? "").trim();
-        if (answer && answer !== "null" && answer !== "unknown") { site.addEvidence({ id: `mireye-ask:${field}`, provider: "mireye", category: "unknown", summary: `${field} (gap-filled via ask): ${answer}`, confidence: .6, importance: "high", provenance: { source: "Mireye MCP ask (gap-fill)", retrievedAt: new Date().toISOString() }, timestamp: new Date().toISOString(), rawData: { value: answer }, derivedFacts: [field] }); return { field, question, answer, filled: true }; }
+        if (answer && answer !== "null" && answer !== "unknown") { registry.addEvidence({ id: `mireye-ask:${field}`, provider: "mireye", category: "unknown", summary: `${field} (gap-filled via ask): ${answer}`, confidence: .6, importance: "high", provenance: { source: "Mireye MCP ask (gap-fill)", retrievedAt: new Date().toISOString() }, timestamp: new Date().toISOString(), rawData: { value: answer }, derivedFacts: [field] }); return { field, question, answer, filled: true }; }
         return { field, question, answer: answer || "no answer", filled: false };
       } catch { return { field, question, answer: "fetch failed", filled: false }; }
     })));
   }
-  const testedHypotheses = (state.hypotheses ?? []).filter(h => Array.isArray(h?.fieldsToTest)).map((h) => { const values = h.fieldsToTest.map((f) => `${f}=${fetchedFields.get(f) ?? "null"}`); return { ...h, verdict: values.every((v) => v.endsWith("=null")) ? "untestable — field data unavailable" : `Evidence: ${values.join(", ")}` }; });
+  const testedHypotheses = (state.hypotheses ?? []).map((h) => { const values = h.fieldsToTest.map((f) => `${f}=${fetchedFields.get(f) ?? "null"}`); return { ...h, verdict: values.every((v) => v.endsWith("=null")) ? "untestable — field data unavailable" : `Evidence: ${values.join(", ")}` }; });
   const missing = ["population", "coverage", "hazard"].filter(
     (category) =>
       !evidence.some(
@@ -550,7 +524,7 @@ export const graph = new StateGraph(SignalRentState)
   .addEdge("enrichLocation", "discoverCapabilities")
   .addEdge("discoverCapabilities", "planEvidence")
   .addEdge("planEvidence", "collectEvidence")
-  .addConditionalEdges("collectEvidence", (s) => s.error ? "__end__" : "assessEvidence")
+  .addEdge("collectEvidence", "assessEvidence")
   .addEdge("assessEvidence", "scoreFields")
   .addEdge("scoreFields", "reason")
   .addEdge("reason", "validate")
