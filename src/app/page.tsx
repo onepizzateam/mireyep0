@@ -18,14 +18,14 @@ export default function Home() {
   const [results, setResults] = useState<ScoreResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [needsMireyeConnection, setNeedsMireyeConnection] = useState(false);
-  const [mireyeNotice, setMireyeNotice] = useState<"connected" | "connect_error" | null>(null);
+  const [mireyeNotice, setMireyeNotice] = useState<"connect_error" | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const isAmbiguousAddress = error?.startsWith("Address is ambiguous:") ?? false;
 
   useEffect(() => {
     const outcome = new URLSearchParams(window.location.search).get("mireye");
-    if (outcome === "connected" || outcome === "connect_error") setMireyeNotice(outcome);
+    if (outcome === "connect_error") setMireyeNotice(outcome);
   }, []);
 
   const handleScoreRequest = async (request: ScoreRequest) => {
@@ -129,9 +129,9 @@ export default function Home() {
       <main className="max-w-4xl mx-auto px-4 py-12 sm:px-6 lg:px-8">
         {/* Form Section */}
         {mireyeNotice && (
-          <div className={`mb-8 w-full max-w-2xl mx-auto rounded border p-4 ${mireyeNotice === "connected" ? "border-green-300 bg-green-50" : "border-yellow-300 bg-yellow-50"}`}>
-            <p className="text-sm font-mono text-gray-900">{mireyeNotice === "connected" ? "Mireye connected. You can run your valuation." : "Mireye connection did not finish. Please try connecting again."}</p>
-            {mireyeNotice === "connect_error" && <a href="/api/mireye/oauth/start" className="mt-2 inline-block text-sm font-mono text-blue-700 underline">Connect Mireye</a>}
+          <div className="mb-8 w-full max-w-2xl mx-auto rounded border border-yellow-300 bg-yellow-50 p-4">
+            <p className="text-sm font-mono text-gray-900">Mireye connection did not finish. Please try connecting again.</p>
+            <a href="/api/mireye/oauth/start" className="mt-2 inline-block text-sm font-mono text-blue-700 underline">Connect Mireye</a>
           </div>
         )}
         <div className="mb-12">
