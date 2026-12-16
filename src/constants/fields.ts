@@ -1,7 +1,7 @@
 /**
- * The 60 Mireye Fields (split into two 30-field batches for parallel API requests)
- * Source of truth for all field names used in the /v1/fetch call
- * Never hard-code field name strings outside this file
+ * The 60 core Mireye fields consumed by deterministic scoring and the legacy REST helper.
+ * The MCP valuation planner discovers available fields from Mireye's live catalog;
+ * this scoring list does not limit which catalog fields the planner can fetch.
  *
  * AGENTS.md Section 3 specifies exactly 60 fields (12+5+25+18).
  * Mireye API enforces a max of 50 fields per request, so we split into two batches

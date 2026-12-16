@@ -14,7 +14,7 @@ import { mireyeProvider, openCellIdProvider, catalog } from "./providers";
 import { mockMireyeProvider } from "./mockMireyeProvider";
 import { MOCK_LOCATION } from "./mockMireye";
 import { computeTowerSaturation, saturationLeverageSentence } from "@/lib/towerSaturation";
-import { MIREYE_FIELDS, MIREYE_FIELD_SET } from "@/constants/fields";
+import { MIREYE_FIELDS } from "@/constants/fields";
 import type { ScoreResponse, IntelligenceLayers, MireyeFields, SiteScore } from "@/lib/types";
 import { computeSiteScore } from "@/lib/score";
 import {
@@ -119,6 +119,10 @@ async function discoverNode() {
 }
 async function plannerNode(state: State) {
   const { fields: catalogFields } = await catalog();
+  const availableFields = catalogFields
+    .map((field: any) => String(field.name ?? field.field ?? ""))
+    .filter(Boolean);
+  const availableFieldSet = new Set(availableFields);
   const catalogSummary = catalogFields.map((f: any) => `${f.name ?? f.field}: ${f.description ?? ""}`).join("\n");
   const model = new ChatGoogleGenerativeAI({ model: "gemini-3.1-flash-lite", temperature: 0.2, apiKey: process.env.GEMINI_API_KEY });
   const systemPrompt = `You are the planning agent for SignalRent, a cell tower lease valuation tool.
@@ -132,18 +136,15 @@ Return ONLY valid JSON, with exactly: selectedFields (field names), rationale (o
     const text = Array.isArray(message.content) ? message.content.map((p: any) => p?.text ?? String(p)).join("") : String(message.content);
     plannerResult = JSON.parse(text.replace(/```json|```/g, "").trim());
   } catch {
-    plannerResult = { selectedFields: [...MIREYE_FIELDS], rationale: "Fallback: planner JSON parse failed, fetching all fields.", hypotheses: [] };
+    plannerResult = { selectedFields: availableFields, rationale: "Fallback: planner JSON parse failed, fetching all catalog fields.", hypotheses: [] };
   }
   const criticalFields = ["antenna_structures_within_500m_count", "antenna_structures_within_2km_count", "nearest_antenna_structure_distance_m", "nearest_antenna_structure_type", "mobile_5g_coverage_class", "housing_units_within_1km", "housing_units_density_per_km2", "poi_count_1km", "nearest_urban_area_distance_m", "primary_building_height_m"];
-  // Gemini selects priorities, but every catalogue field is still required by
-  // the deterministic scorer, benchmark derivation, and gap explanations.
-  // Keep the selection intelligent in rationale/hypotheses while preventing
-  // the planner from starving downstream layers of fields they consume.
+  // Keep the scorer's baseline fields and the planner's site-specific choices,
+  // but allow any additional field exposed by Mireye's live catalog.
   const finalFields = Array.from(new Set([
-    ...MIREYE_FIELDS,
     ...criticalFields,
     ...(plannerResult.selectedFields ?? []),
-  ])).filter((f) => MIREYE_FIELD_SET.has(f as any));
+  ])).filter((field) => availableFieldSet.has(field));
   const plannerOutput: EvidenceRequest[] = finalFields.map((field) => ({
     concept: field,
     category: field.includes("tower") || field.includes("antenna") ? "competition" :
