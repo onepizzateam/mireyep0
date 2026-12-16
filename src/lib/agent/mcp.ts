@@ -172,8 +172,6 @@ async function getSession() {
 
 async function reconnect() {
   record("reconnects");
-  cachedAccessToken = undefined;
-  tokenExpiresAt = 0;
   const current = sessionPromise;
   sessionPromise = undefined;
   if (current) {
